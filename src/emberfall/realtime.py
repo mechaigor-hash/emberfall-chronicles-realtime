@@ -1,11 +1,30 @@
 from __future__ import annotations
 
 import curses
+import time
+from enum import Enum
 from pathlib import Path
 from typing import Protocol
 
-from emberfall.engine import load, move, new_game, render, rest, save
+from emberfall.engine import LOOT_EFFECTS, load, move, new_game, render, rest, save
 from emberfall.models import Direction, GameState, Tile
+
+DEFAULT_MAP_WIDTH = 79
+DEFAULT_MAP_HEIGHT = 31
+DEFAULT_VIEW_WIDTH = 79
+DEFAULT_VIEW_HEIGHT = 25
+
+
+class MenuMode(Enum):
+    MAP = "map"
+    INVENTORY = "inventory"
+    STATS = "stats"
+    HELP = "help"
+
+    def next(self) -> "MenuMode":
+        modes = list(type(self))
+        return modes[(modes.index(self) + 1) % len(modes)]
+
 
 KEY_TO_DIRECTION = {
     curses.KEY_UP: Direction.NORTH,
@@ -31,6 +50,12 @@ KEY_TO_DIRECTION = {
 }
 QUIT_KEYS = {ord("q"), ord("Q"), 27}
 REST_KEYS = {ord("r"), ord("R"), ord(" ")}
+MENU_KEYS = {ord("m"), ord("M"), 9}
+INVENTORY_KEYS = {ord("i"), ord("I")}
+STATS_KEYS = {ord("c"), ord("C")}
+HELP_KEYS = {ord("?"), ord("/")}
+DROP_KEYS = {ord("x"), ord("X"), ord("d"), ord("D")}
+USE_KEYS = {ord("u"), ord("U"), 10, 13}
 
 
 class Window(Protocol):
@@ -58,7 +83,113 @@ def should_quit(key: int) -> bool:
 
 
 def status_line() -> str:
-    return "Move: arrow keys/WASD · rest: r or space · quit: q or Esc"
+    return "Move: arrow keys/WASD · menu: m/tab · inventory: i · compass: c · rest: r · quit: q"
+
+
+def sound_event(event: str, muted: bool = False) -> str:
+    """Return a terminal-friendly sound marker; curses mode turns this into a beep."""
+    if muted or event == "muted":
+        return ""
+    return "\a"
+
+
+def viewport_lines(
+    state: GameState,
+    *,
+    width: int = DEFAULT_VIEW_WIDTH,
+    height: int = DEFAULT_VIEW_HEIGHT,
+    reveal_all: bool = True,
+) -> list[str]:
+    """Render a camera window centered on the player inside a large map."""
+    width = max(9, width)
+    height = max(7, height)
+    map_lines = render(state, reveal_all=reveal_all).splitlines()[1 : state.height + 1]
+    left = _camera_origin(state.player.position.x, width, state.width)
+    top = _camera_origin(state.player.position.y, height, state.height)
+    viewport: list[str] = []
+    for y in range(top, min(top + height, state.height)):
+        line = map_lines[y]
+        viewport.append(line[left : left + width].ljust(width))
+    while len(viewport) < height:
+        viewport.append(" " * width)
+    return viewport
+
+
+def compass_lines(state: GameState) -> list[str]:
+    """Return a small compass panel with coordinates and nearby terrain."""
+    x, y = state.player.position.x, state.player.position.y
+    return [
+        "   N   ",
+        f"W  @  E   Pos {x},{y}",
+        "   S   ",
+        f"N: {_short_tile(state, Direction.NORTH)}  S: {_short_tile(state, Direction.SOUTH)}",
+        f"W: {_short_tile(state, Direction.WEST)}  E: {_short_tile(state, Direction.EAST)}",
+    ]
+
+
+def inventory_menu_lines(state: GameState, selected: int = 0) -> list[str]:
+    """Return player inventory menu lines."""
+    lines = ["== INVENTORY ==", f"Gold: {state.player.gold}"]
+    if not state.player.inventory:
+        return [*lines, "(empty)", "u: use · x/d: drop · arrows: select"]
+    selected = _clamp(selected, 0, len(state.player.inventory) - 1)
+    for index, item in enumerate(state.player.inventory):
+        marker = ">" if index == selected else " "
+        effect = LOOT_EFFECTS.get(item, "old reliable gear")
+        lines.append(f"{marker} {item} — {effect}")
+    lines.append("u/Enter: use · x/d: drop · arrows: select · m: next menu")
+    return lines
+
+
+def stats_menu_lines(state: GameState) -> list[str]:
+    stats = state.player.stats
+    return [
+        "== HERO ==",
+        f"Name: {state.player.name}",
+        f"HP: {stats.hp}/{stats.max_hp}",
+        f"Strength/ATK: {stats.attack}",
+        f"Toughness/DEF: {stats.defense}",
+        f"Level: {state.player.level}   EXP: {state.player.xp}/{state.player.level * 12}",
+        f"Gold: {state.player.gold}",
+        f"Relics: {sum(1 for item in state.player.inventory if item in LOOT_EFFECTS)}",
+    ]
+
+
+def help_menu_lines() -> list[str]:
+    return [
+        "== HELP ==",
+        "Goal: collect relics, survive monsters, reach >",
+        "Arrow keys/WASD/hjkl: move in real time",
+        "i: inventory   c: compass/stats   m/tab: cycle menu",
+        "r or space: rest   q/Esc: save and quit",
+        "x/d in inventory: drop selected item",
+        "u/Enter in inventory: use selected item if possible",
+        "--fog: torchlight visibility, --mute: no terminal bell",
+    ]
+
+
+def manage_inventory(state: GameState, selected: int, action: str) -> tuple[str, int]:
+    """Apply an inventory menu action and return a message plus new selection."""
+    if not state.player.inventory:
+        return "Inventory is empty.", 0
+    selected = _clamp(selected, 0, len(state.player.inventory) - 1)
+    item = state.player.inventory[selected]
+    if action == "drop":
+        if item == "Weathered Blade":
+            return "You keep the Weathered Blade. Dropping it would be unwise.", selected
+        state.player.inventory.pop(selected)
+        selected = min(selected, max(0, len(state.player.inventory) - 1))
+        state.log.append(f"Dropped {item}.")
+        return f"Dropped {item}.", selected
+    if action == "use":
+        if item == "Oaken Charm" and state.player.stats.hp < state.player.stats.max_hp:
+            recovered = min(6, state.player.stats.max_hp - state.player.stats.hp)
+            state.player.stats.hp += recovered
+            state.player.inventory.pop(selected)
+            state.log.append(f"Used {item} and recovered {recovered} HP.")
+            return f"Used {item}: +{recovered} HP.", min(selected, max(0, len(state.player.inventory) - 1))
+        return f"{item} has no active use right now.", selected
+    return "No inventory action taken.", selected
 
 
 def play(
@@ -67,32 +198,80 @@ def play(
     seed: int | None = None,
     new: bool = False,
     reveal_all: bool = True,
+    mute: bool = False,
 ) -> None:
     """Launch the interactive realtime terminal UI."""
     path = Path(save_path)
     if new or not path.exists():
-        state = new_game(seed=seed)
+        state = new_game(seed=seed, width=DEFAULT_MAP_WIDTH, height=DEFAULT_MAP_HEIGHT)
         save(state, path)
     else:
         state = load(path)
-    curses.wrapper(_run_loop, state, path, reveal_all)
+    curses.wrapper(_run_loop, state, path, reveal_all, mute)
 
 
-def _run_loop(window: Window, state: GameState, save_path: Path, reveal_all: bool) -> None:
+def _run_loop(
+    window: Window,
+    state: GameState,
+    save_path: Path,
+    reveal_all: bool,
+    mute: bool,
+) -> None:
     _configure_terminal(window)
+    mode = MenuMode.MAP
+    inventory_selected = 0
+    animation = ""
+    if not mute:
+        _beep()
     while True:
-        _draw(window, state, reveal_all)
+        _draw(window, state, reveal_all, mode, inventory_selected, animation)
+        animation = ""
         key = window.getch()
         if should_quit(key):
             save(state, save_path)
             return
+        if key in MENU_KEYS:
+            mode = mode.next()
+            continue
+        if key in INVENTORY_KEYS:
+            mode = MenuMode.INVENTORY
+            continue
+        if key in STATS_KEYS:
+            mode = MenuMode.STATS
+            continue
+        if key in HELP_KEYS:
+            mode = MenuMode.HELP
+            continue
+        if mode is MenuMode.INVENTORY:
+            if key in {curses.KEY_UP, ord("k"), ord("K")}:
+                inventory_selected = max(0, inventory_selected - 1)
+                continue
+            if key in {curses.KEY_DOWN, ord("j"), ord("J")}:
+                inventory_selected = min(len(state.player.inventory) - 1, inventory_selected + 1)
+                continue
+            if key in DROP_KEYS:
+                animation, inventory_selected = manage_inventory(state, inventory_selected, "drop")
+                save(state, save_path)
+                _beep_if(not mute)
+                continue
+            if key in USE_KEYS:
+                animation, inventory_selected = manage_inventory(state, inventory_selected, "use")
+                save(state, save_path)
+                _beep_if(not mute)
+                continue
         if key in REST_KEYS:
+            before = len(state.log)
             rest(state)
+            animation = _latest_event(state, before)
             save(state, save_path)
             continue
         direction = key_to_direction(key)
         if direction is not None:
+            before_log = len(state.log)
+            before_gold = state.player.gold
+            before_hp = state.player.stats.hp
             move(state, direction)
+            animation = _movement_animation(direction, state, before_log, before_gold, before_hp, mute)
             save(state, save_path)
 
 
@@ -111,19 +290,82 @@ def _configure_terminal(window: Window) -> None:
         curses.init_pair(6, curses.COLOR_GREEN, -1)  # shrines
         curses.init_pair(7, curses.COLOR_MAGENTA, -1)  # exit
         curses.init_pair(8, curses.COLOR_CYAN, -1)  # UI text
+        curses.init_pair(9, curses.COLOR_BLUE, -1)  # menu borders
 
 
-def _draw(window: Window, state: GameState, reveal_all: bool) -> None:
+def _draw(
+    window: Window,
+    state: GameState,
+    reveal_all: bool,
+    mode: MenuMode,
+    inventory_selected: int,
+    animation: str,
+) -> None:
     window.erase()
-    for y, line in enumerate(render(state, reveal_all=reveal_all).splitlines()):
+    map_width = min(DEFAULT_VIEW_WIDTH, state.width)
+    map_height = min(DEFAULT_VIEW_HEIGHT, state.height)
+    _safe_addstr(window, 0, 0, _title_bar(state), _color_pair(8) | curses.A_BOLD)
+    for y, line in enumerate(viewport_lines(state, width=map_width, height=map_height, reveal_all=reveal_all), start=1):
         _add_colored_line(window, y, 0, line)
-    footer_y = state.height + 3
-    _safe_addstr(window, footer_y, 0, status_line(), _color_pair(8))
+    panel_x = map_width + 2
+    _draw_panel(window, 1, panel_x, compass_lines(state), "COMPASS")
+    _draw_panel(window, 8, panel_x, _mode_lines(state, mode, inventory_selected), mode.value.upper())
+    log_y = map_height + 2
+    _draw_log(window, log_y, state, animation)
+    _safe_addstr(window, log_y + 6, 0, status_line(), _color_pair(8))
     if state.won:
-        _safe_addstr(window, footer_y + 1, 0, "Victory! Press q to leave the dungeon.", _color_pair(7))
+        _safe_addstr(window, log_y + 7, 0, "Victory! Press q to leave the dungeon.", _color_pair(7) | curses.A_BOLD)
     elif not state.player.alive:
-        _safe_addstr(window, footer_y + 1, 0, "Kalidor has fallen. Press q to leave the dungeon.", _color_pair(4))
+        _safe_addstr(window, log_y + 7, 0, "Kalidor has fallen. Press q to leave the dungeon.", _color_pair(4) | curses.A_BOLD)
     window.refresh()
+
+
+def _title_bar(state: GameState) -> str:
+    stats = state.player.stats
+    return (
+        f" Emberfall Realtime | Depth {state.depth} | HP {stats.hp}/{stats.max_hp} | "
+        f"ATK {stats.attack} DEF {stats.defense} | Gold {state.player.gold} | XP {state.player.xp} "
+    )
+
+
+def _mode_lines(state: GameState, mode: MenuMode, selected: int) -> list[str]:
+    if mode is MenuMode.INVENTORY:
+        return inventory_menu_lines(state, selected)
+    if mode is MenuMode.STATS:
+        return stats_menu_lines(state)
+    if mode is MenuMode.HELP:
+        return help_menu_lines()
+    return [
+        "== MAP MENU ==",
+        "Large dungeon camera follows @.",
+        f"Map: {state.width}x{state.height}",
+        f"Monsters: {sum(1 for monster in state.monsters if monster.alive)}",
+        f"Treasures: {len(state.treasures)}",
+        f"Shrines: {len(state.shrines)}",
+        "Press i for inventory, c for hero, ? for help.",
+    ]
+
+
+def _draw_panel(window: Window, y: int, x: int, lines: list[str], title: str) -> None:
+    width = max(30, min(54, max(len(line) for line in lines + [title]) + 4))
+    _safe_addstr(window, y, x, f"╔{'═' * (width - 2)}╗", _color_pair(9))
+    _safe_addstr(window, y + 1, x, f"║ {title.center(width - 4)} ║", _color_pair(8) | curses.A_BOLD)
+    for index, line in enumerate(lines[:14], start=2):
+        clipped = line[: width - 4].ljust(width - 4)
+        attr = _color_pair(5) | curses.A_BOLD if line.startswith(">") else _color_pair(8)
+        _safe_addstr(window, y + index, x, f"║ {clipped} ║", attr)
+    bottom = y + min(len(lines), 14) + 2
+    _safe_addstr(window, bottom, x, f"╚{'═' * (width - 2)}╝", _color_pair(9))
+
+
+def _draw_log(window: Window, y: int, state: GameState, animation: str) -> None:
+    _safe_addstr(window, y, 0, "═" * 100, _color_pair(9))
+    _safe_addstr(window, y + 1, 0, "Game Log:", _color_pair(8) | curses.A_BOLD)
+    entries = state.log[-4:]
+    for index, entry in enumerate(entries, start=2):
+        _safe_addstr(window, y + index, 0, entry[:100], _log_attr(entry))
+    if animation:
+        _safe_addstr(window, y + 2 + len(entries), 0, f"» {animation}"[:100], _color_pair(5) | curses.A_BOLD)
 
 
 def _add_colored_line(window: Window, y: int, x: int, line: str) -> None:
@@ -144,6 +386,76 @@ def _glyph_attr(char: str) -> int:
     return pairs.get(char, _color_pair(8))
 
 
+def _log_attr(entry: str) -> int:
+    lowered = entry.lower()
+    if "hits" in lowered or "fallen" in lowered or "wall" in lowered:
+        return _color_pair(4) | curses.A_BOLD
+    if "find" in lowered or "gold" in lowered or "level up" in lowered:
+        return _color_pair(5) | curses.A_BOLD
+    if "shrine" in lowered or "recovers" in lowered:
+        return _color_pair(6) | curses.A_BOLD
+    if "victory" in lowered or "gate" in lowered:
+        return _color_pair(7) | curses.A_BOLD
+    return _color_pair(8)
+
+
+def _camera_origin(center: int, size: int, maximum: int) -> int:
+    return _clamp(center - size // 2, 0, max(0, maximum - size))
+
+
+def _short_tile(state: GameState, direction: Direction) -> str:
+    pos = state.player.position.moved(direction)
+    if pos.x < 0 or pos.y < 0 or pos.x >= state.width or pos.y >= state.height:
+        return "void"
+    if any(monster.alive and monster.position == pos for monster in state.monsters):
+        return "monster"
+    if any(treasure == pos for treasure in state.treasures):
+        return "treasure"
+    if any(shrine == pos for shrine in state.shrines):
+        return "shrine"
+    tile = state.tiles[pos.y][pos.x]
+    return {"#": "wall", ".": "floor", ">": "exit"}.get(tile, tile)
+
+
+def _movement_animation(
+    direction: Direction,
+    state: GameState,
+    before_log: int,
+    before_gold: int,
+    before_hp: int,
+    muted: bool,
+) -> str:
+    latest = _latest_event(state, before_log)
+    if state.player.gold > before_gold:
+        _beep_if(not muted)
+        return "✦ treasure sparkles in the torchlight ✦"
+    if state.player.stats.hp < before_hp:
+        _beep_if(not muted)
+        return "⚔ steel flashes in the dark ⚔"
+    if "wall" in latest.lower():
+        return "▒ bump ▒"
+    return f"→ stepped {direction.value}"
+
+
+def _latest_event(state: GameState, before_log: int) -> str:
+    if len(state.log) > before_log:
+        return state.log[-1]
+    return ""
+
+
+def _beep_if(condition: bool) -> None:
+    if condition:
+        _beep()
+
+
+def _beep() -> None:
+    try:
+        curses.beep()
+        time.sleep(0.015)
+    except curses.error:
+        pass
+
+
 def _color_pair(number: int) -> int:
     if curses.has_colors():
         return curses.color_pair(number)
@@ -156,3 +468,7 @@ def _safe_addstr(window: Window, y: int, x: int, text: str, attr: int = 0) -> No
     except curses.error:
         # Ignore drawing beyond tiny terminals; the next resize/redraw will recover.
         pass
+
+
+def _clamp(value: int, minimum: int, maximum: int) -> int:
+    return max(minimum, min(value, maximum))

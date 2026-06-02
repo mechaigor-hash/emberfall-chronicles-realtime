@@ -27,7 +27,7 @@ from emberfall.engine import (
     threat_report,
 )
 from emberfall.models import Direction
-from emberfall.realtime import play
+from emberfall.realtime import DEFAULT_MAP_HEIGHT, DEFAULT_MAP_WIDTH, play
 
 BANNER = r"""
   _____           _              __      _ _ 
@@ -45,8 +45,8 @@ def build_parser() -> argparse.ArgumentParser:
     new = sub.add_parser("new", help="start a new dungeon")
     new.add_argument("--seed", type=int, default=None)
     new.add_argument("--save", type=Path, default=Path("saves/emberfall.json"))
-    new.add_argument("--width", type=int, default=31)
-    new.add_argument("--height", type=int, default=17)
+    new.add_argument("--width", type=int, default=DEFAULT_MAP_WIDTH)
+    new.add_argument("--height", type=int, default=DEFAULT_MAP_HEIGHT)
     new.add_argument("--color", action="store_true", help="render the initial map with ANSI colors")
 
     show = sub.add_parser("show", help="render a saved game")
@@ -122,6 +122,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="render only Kalidor's torchlit surroundings while playing",
     )
+    realtime.add_argument("--mute", action="store_true", help="disable terminal bell sound effects")
 
     auto = sub.add_parser("simulate", help="run an automated delve")
     auto.add_argument("--seed", type=int, default=1)
@@ -195,7 +196,7 @@ def main(argv: list[str] | None = None) -> int:
         print(render(state, color=args.color))
         return 0
     if args.command == "play":
-        play(args.save, seed=args.seed, new=args.new, reveal_all=not args.fog)
+        play(args.save, seed=args.seed, new=args.new, reveal_all=not args.fog, mute=args.mute)
         return 0
     if args.command == "simulate":
         state = simulate(seed=args.seed, steps=args.steps)

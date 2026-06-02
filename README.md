@@ -1,6 +1,6 @@
 # Emberfall Chronicles
 
-A Python-based retro fantasy RPG fork with a realtime terminal mode: arrow-key movement, ANSI/curses colour, tiny ASCII dungeons, turn-based combat resolution, stalking monsters, treasure, shrines, save/load, and deterministic simulation for tests and CI.
+A Python-based retro fantasy RPG fork with a realtime terminal mode: arrow-key movement, ANSI/curses colour, large scrolling dungeons, full player HUD, compass, inventory management, menu panels, lightweight animations, terminal bell sound cues, stalking monsters, treasure, shrines, save/load, and deterministic simulation for tests and CI.
 
 ## Quick start
 
@@ -46,9 +46,16 @@ uv run emberfall play --new --seed 42
 Controls:
 
 - arrow keys / WASD / vim keys: move
+- `m` / Tab: cycle menu panels
+- `i`: inventory management
+- `c`: compass / hero stats panel
+- `?`: help panel
+- `x` / `d` in inventory: drop selected item
+- `u` / Enter in inventory: use selected item when possible
 - `r` or space: rest
 - `q` or Esc: save and quit
 - add `--fog` for torchlight-only visibility
+- add `--mute` to disable terminal bell sound cues
 
 ## Gameplay
 
@@ -71,6 +78,7 @@ Legend:
 ```bash
 emberfall play saves/run.json --new --seed 123
 emberfall play saves/run.json --fog
+emberfall play saves/run.json --mute
 emberfall new --seed 123 --save saves/run.json
 emberfall show saves/run.json
 emberfall show saves/run.json --fog

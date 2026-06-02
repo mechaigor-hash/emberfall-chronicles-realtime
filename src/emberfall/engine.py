@@ -33,7 +33,7 @@ class GameError(RuntimeError):
     """Raised when an impossible game action is requested."""
 
 
-def new_game(seed: int | None = None, width: int = 31, height: int = 17) -> GameState:
+def new_game(seed: int | None = None, width: int = 79, height: int = 31) -> GameState:
     seed = seed if seed is not None else random.randrange(1, 999_999)
     rng = random.Random(seed)
     width = max(15, width | 1)
@@ -46,7 +46,7 @@ def new_game(seed: int | None = None, width: int = 31, height: int = 17) -> Game
 
     monsters: list[Entity] = []
     occupied = {(start.x, start.y), (exit_pos.x, exit_pos.y)}
-    for idx in range(max(4, (width * height) // 90)):
+    for idx in range(max(20, (width * height) // 100)):
         pos = _take_free_floor(rng, floors, occupied)
         monsters.append(
             Entity(
@@ -59,8 +59,10 @@ def new_game(seed: int | None = None, width: int = 31, height: int = 17) -> Game
             )
         )
 
-    treasures = [_take_free_floor(rng, floors, occupied) for _ in range(4)]
-    shrines = [_take_free_floor(rng, floors, occupied) for _ in range(2)]
+    treasure_count = max(10, (width * height) // 220)
+    shrine_count = max(4, (width * height) // 600)
+    treasures = [_take_free_floor(rng, floors, occupied) for _ in range(treasure_count)]
+    shrines = [_take_free_floor(rng, floors, occupied) for _ in range(shrine_count)]
     player = Entity(
         name="Kalidor",
         glyph=Tile.PLAYER.value,
