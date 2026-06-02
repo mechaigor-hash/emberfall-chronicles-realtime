@@ -47,6 +47,14 @@ def build_parser() -> argparse.ArgumentParser:
     new.add_argument("--save", type=Path, default=Path("saves/emberfall.json"))
     new.add_argument("--width", type=int, default=DEFAULT_MAP_WIDTH)
     new.add_argument("--height", type=int, default=DEFAULT_MAP_HEIGHT)
+    new.add_argument("--hero-name", default="Kalidor", help="hero name for the new game")
+    new.add_argument(
+        "--class",
+        dest="archetype",
+        choices=["warrior", "ranger", "mystic"],
+        default="warrior",
+        help="starting character archetype",
+    )
     new.add_argument("--color", action="store_true", help="render the initial map with ANSI colors")
 
     show = sub.add_parser("show", help="render a saved game")
@@ -116,6 +124,14 @@ def build_parser() -> argparse.ArgumentParser:
     realtime = sub.add_parser("play", help="play in realtime with arrow keys and terminal colors")
     realtime.add_argument("save", type=Path, nargs="?", default=Path("saves/emberfall.json"))
     realtime.add_argument("--seed", type=int, default=None, help="seed used when creating a new save")
+    realtime.add_argument("--hero-name", default="Kalidor", help="hero name when creating a new save")
+    realtime.add_argument(
+        "--class",
+        dest="archetype",
+        choices=["warrior", "ranger", "mystic"],
+        default="warrior",
+        help="starting character archetype",
+    )
     realtime.add_argument("--new", action="store_true", help="start a fresh realtime run")
     realtime.add_argument(
         "--fog",
@@ -135,7 +151,13 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "new":
-        state = new_game(seed=args.seed, width=args.width, height=args.height)
+        state = new_game(
+            seed=args.seed,
+            width=args.width,
+            height=args.height,
+            hero_name=args.hero_name,
+            archetype=args.archetype,
+        )
         save(state, args.save)
         print(BANNER)
         print(render(state, color=args.color))
@@ -196,7 +218,15 @@ def main(argv: list[str] | None = None) -> int:
         print(render(state, color=args.color))
         return 0
     if args.command == "play":
-        play(args.save, seed=args.seed, new=args.new, reveal_all=not args.fog, mute=args.mute)
+        play(
+            args.save,
+            seed=args.seed,
+            new=args.new,
+            reveal_all=not args.fog,
+            hero_name=args.hero_name,
+            archetype=args.archetype,
+            mute=args.mute,
+        )
         return 0
     if args.command == "simulate":
         state = simulate(seed=args.seed, steps=args.steps)

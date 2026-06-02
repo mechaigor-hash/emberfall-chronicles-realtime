@@ -1,6 +1,6 @@
 # Emberfall Chronicles
 
-A Python-based retro fantasy RPG fork with a realtime terminal mode: arrow-key movement, ANSI/curses colour, large scrolling dungeons, full player HUD, compass, inventory management, menu panels, lightweight animations, terminal bell sound cues, stalking monsters, treasure, shrines, save/load, and deterministic simulation for tests and CI.
+A Python-based retro fantasy RPG fork with a realtime terminal mode: arrow-key movement, ANSI/curses colour, large scrolling labyrinth dungeons, definitive box-drawing walls, full player HUD, compass, inventory management, start/menu screens, character creation options, monster ASCII portraits, generated WAV chiptune music/SFX, lightweight animations, stalking monsters, treasure, shrines, save/load, and deterministic simulation for tests and CI.
 
 ## Quick start
 
@@ -41,6 +41,8 @@ Run this to move immediately with arrow keys in a colour terminal:
 
 ```bash
 uv run emberfall play --new --seed 42
+uv run emberfall play --new --seed 42 --hero-name Mira --class ranger
+uv run emberfall play --new --seed 42 --hero-name Sera --class mystic
 ```
 
 Controls:
@@ -55,7 +57,8 @@ Controls:
 - `r` or space: rest
 - `q` or Esc: save and quit
 - add `--fog` for torchlight-only visibility
-- add `--mute` to disable terminal bell sound cues
+- generated WAV chiptune theme and sound effects play through `paplay`, `aplay`, or `ffplay` when available
+- add `--mute` to disable real audio
 
 ## Gameplay
 
@@ -66,7 +69,7 @@ Legend:
 | Glyph | Meaning |
 | --- | --- |
 | `@` | Kalidor |
-| `#` | wall |
+| `╔ ═ ║ ╬ ╚` | definitive stone labyrinth walls |
 | `.` | floor |
 | `M` | monster |
 | `$` | treasure |

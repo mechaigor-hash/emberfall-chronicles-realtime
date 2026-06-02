@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import curses
-import time
 from enum import Enum
 from pathlib import Path
 from typing import Protocol
 
+from emberfall.audio import AudioSettings, ensure_audio_assets, play_sound
 from emberfall.engine import LOOT_EFFECTS, load, move, new_game, render, rest, save
 from emberfall.models import Direction, GameState, Tile
 
@@ -84,6 +84,75 @@ def should_quit(key: int) -> bool:
 
 def status_line() -> str:
     return "Move: arrow keys/WASD · menu: m/tab · inventory: i · compass: c · rest: r · quit: q"
+
+
+MONSTER_ART = {
+    "ash goblin": r"""
+ ash goblin
+   ,      ,
+  /(.-''-.)\
+  |  o  o |
+  |  .--. |
+   \ '--' /
+    `----'
+""".strip("\n"),
+    "bone imp": r"""
+ bone imp
+    .-.
+   (o o)  _
+   | O \/ /
+   |   _/
+   '---'
+""".strip("\n"),
+    "mire kobold": r"""
+ mire kobold
+    /\_/\\
+   ( •.• )
+   /|___|\\
+    /   \\
+""".strip("\n"),
+    "cinder wraith": r"""
+ cinder wraith
+    .-~~~-. 
+   (  . .  )
+    )  ^  (
+   /.-~~~-.\\
+""".strip("\n"),
+    "rust knight": r"""
+ rust knight
+    [o_o]
+   /|_#_|\\
+    / | \\
+   /__|__\\
+""".strip("\n"),
+}
+
+
+def monster_art(name: str) -> str:
+    return MONSTER_ART.get(name.lower(), MONSTER_ART["ash goblin"])
+
+
+def start_menu_lines() -> list[str]:
+    return [
+        "███████╗███╗   ███╗██████╗ ███████╗██████╗ ███████╗ █████╗ ██╗     ██╗     ",
+        "██╔════╝████╗ ████║██╔══██╗██╔════╝██╔══██╗██╔════╝██╔══██╗██║     ██║     ",
+        "█████╗  ██╔████╔██║██████╔╝█████╗  ██████╔╝█████╗  ███████║██║     ██║     ",
+        "██╔══╝  ██║╚██╔╝██║██╔══██╗██╔══╝  ██╔══██╗██╔══╝  ██╔══██║██║     ██║     ",
+        "███████╗██║ ╚═╝ ██║██████╔╝███████╗██║  ██║██║     ██║  ██║███████╗███████╗",
+        "EMBERFALL CHRONICLES",
+        "Press Enter to begin · i inventory · c character · q quit",
+    ]
+
+
+def character_creation_lines(name: str = "Kalidor", archetype: str = "warrior", selected: int = 0) -> list[str]:
+    archetypes = ["warrior", "ranger", "mystic"]
+    selected = _clamp(selected, 0, len(archetypes) - 1)
+    lines = ["== CHARACTER CREATION ==", f"Name: {name}", "Choose a path:"]
+    for index, option in enumerate(archetypes):
+        marker = ">" if index == selected or option == archetype else " "
+        lines.append(f"{marker} {option}")
+    lines.extend(["Warrior: HP/DEF", "Ranger: ATK", "Mystic: DEF/relic lore"])
+    return lines
 
 
 def sound_event(event: str, muted: bool = False) -> str:
@@ -198,16 +267,26 @@ def play(
     seed: int | None = None,
     new: bool = False,
     reveal_all: bool = True,
+    hero_name: str = "Kalidor",
+    archetype: str = "warrior",
     mute: bool = False,
 ) -> None:
     """Launch the interactive realtime terminal UI."""
     path = Path(save_path)
     if new or not path.exists():
-        state = new_game(seed=seed, width=DEFAULT_MAP_WIDTH, height=DEFAULT_MAP_HEIGHT)
+        state = new_game(
+            seed=seed,
+            width=DEFAULT_MAP_WIDTH,
+            height=DEFAULT_MAP_HEIGHT,
+            hero_name=hero_name,
+            archetype=archetype,
+        )
         save(state, path)
     else:
         state = load(path)
-    curses.wrapper(_run_loop, state, path, reveal_all, mute)
+    audio_assets = {asset.stem: asset for asset in ensure_audio_assets(path.parent / "audio")}
+    audio_settings = AudioSettings(enabled=not mute)
+    curses.wrapper(_run_loop, state, path, reveal_all, mute, audio_assets, audio_settings)
 
 
 def _run_loop(
@@ -216,13 +295,20 @@ def _run_loop(
     save_path: Path,
     reveal_all: bool,
     mute: bool,
+    audio_assets: dict[str, Path],
+    audio_settings: AudioSettings,
 ) -> None:
     _configure_terminal(window)
     mode = MenuMode.MAP
     inventory_selected = 0
     animation = ""
     if not mute:
-        _beep()
+        play_sound(audio_assets["theme"], audio_settings)
+    _draw_start_menu(window, state)
+    start_key = window.getch()
+    if should_quit(start_key):
+        save(state, save_path)
+        return
     while True:
         _draw(window, state, reveal_all, mode, inventory_selected, animation)
         animation = ""
@@ -252,12 +338,12 @@ def _run_loop(
             if key in DROP_KEYS:
                 animation, inventory_selected = manage_inventory(state, inventory_selected, "drop")
                 save(state, save_path)
-                _beep_if(not mute)
+                _play_event(audio_assets, audio_settings, "step")
                 continue
             if key in USE_KEYS:
                 animation, inventory_selected = manage_inventory(state, inventory_selected, "use")
                 save(state, save_path)
-                _beep_if(not mute)
+                _play_event(audio_assets, audio_settings, "step")
                 continue
         if key in REST_KEYS:
             before = len(state.log)
@@ -271,7 +357,15 @@ def _run_loop(
             before_gold = state.player.gold
             before_hp = state.player.stats.hp
             move(state, direction)
-            animation = _movement_animation(direction, state, before_log, before_gold, before_hp, mute)
+            animation = _movement_animation(
+                direction,
+                state,
+                before_log,
+                before_gold,
+                before_hp,
+                audio_assets,
+                audio_settings,
+            )
             save(state, save_path)
 
 
@@ -291,6 +385,15 @@ def _configure_terminal(window: Window) -> None:
         curses.init_pair(7, curses.COLOR_MAGENTA, -1)  # exit
         curses.init_pair(8, curses.COLOR_CYAN, -1)  # UI text
         curses.init_pair(9, curses.COLOR_BLUE, -1)  # menu borders
+
+
+def _draw_start_menu(window: Window, state: GameState) -> None:
+    window.erase()
+    for y, line in enumerate(start_menu_lines(), start=1):
+        _safe_addstr(window, y, 2, line, _color_pair(7) | curses.A_BOLD)
+    for y, line in enumerate(character_creation_lines(state.player.name), start=9):
+        _safe_addstr(window, y, 4, line, _color_pair(8))
+    window.refresh()
 
 
 def _draw(
@@ -342,8 +445,22 @@ def _mode_lines(state: GameState, mode: MenuMode, selected: int) -> list[str]:
         f"Monsters: {sum(1 for monster in state.monsters if monster.alive)}",
         f"Treasures: {len(state.treasures)}",
         f"Shrines: {len(state.shrines)}",
+        "-- NEAREST MONSTER --",
+        *_nearest_monster_art_lines(state),
         "Press i for inventory, c for hero, ? for help.",
     ]
+
+
+def _nearest_monster_art_lines(state: GameState) -> list[str]:
+    living = [monster for monster in state.monsters if monster.alive]
+    if not living:
+        return ["No monsters remain."]
+    nearest = min(
+        living,
+        key=lambda monster: abs(monster.position.x - state.player.position.x)
+        + abs(monster.position.y - state.player.position.y),
+    )
+    return monster_art(nearest.name).splitlines()[:7]
 
 
 def _draw_panel(window: Window, y: int, x: int, lines: list[str], title: str) -> None:
@@ -374,6 +491,8 @@ def _add_colored_line(window: Window, y: int, x: int, line: str) -> None:
 
 
 def _glyph_attr(char: str) -> int:
+    if char in "╔╗╚╝║═╬╦╩╠╣":
+        return _color_pair(2) | curses.A_BOLD
     pairs = {
         Tile.PLAYER.value: _color_pair(1) | curses.A_BOLD,
         Tile.WALL.value: _color_pair(2) | curses.A_DIM,
@@ -414,7 +533,9 @@ def _short_tile(state: GameState, direction: Direction) -> str:
     if any(shrine == pos for shrine in state.shrines):
         return "shrine"
     tile = state.tiles[pos.y][pos.x]
-    return {"#": "wall", ".": "floor", ">": "exit"}.get(tile, tile)
+    if tile in "╔╗╚╝║═╬╦╩╠╣#":
+        return "wall"
+    return {".": "floor", ">": "exit"}.get(tile, tile)
 
 
 def _movement_animation(
@@ -423,17 +544,20 @@ def _movement_animation(
     before_log: int,
     before_gold: int,
     before_hp: int,
-    muted: bool,
+    audio_assets: dict[str, Path],
+    audio_settings: AudioSettings,
 ) -> str:
     latest = _latest_event(state, before_log)
     if state.player.gold > before_gold:
-        _beep_if(not muted)
+        _play_event(audio_assets, audio_settings, "treasure")
         return "✦ treasure sparkles in the torchlight ✦"
     if state.player.stats.hp < before_hp:
-        _beep_if(not muted)
+        _play_event(audio_assets, audio_settings, "hit")
         return "⚔ steel flashes in the dark ⚔"
     if "wall" in latest.lower():
+        _play_event(audio_assets, audio_settings, "hit")
         return "▒ bump ▒"
+    _play_event(audio_assets, audio_settings, "step")
     return f"→ stepped {direction.value}"
 
 
@@ -443,17 +567,10 @@ def _latest_event(state: GameState, before_log: int) -> str:
     return ""
 
 
-def _beep_if(condition: bool) -> None:
-    if condition:
-        _beep()
-
-
-def _beep() -> None:
-    try:
-        curses.beep()
-        time.sleep(0.015)
-    except curses.error:
-        pass
+def _play_event(audio_assets: dict[str, Path], audio_settings: AudioSettings, name: str) -> None:
+    asset = audio_assets.get(name)
+    if asset is not None:
+        play_sound(asset, audio_settings)
 
 
 def _color_pair(number: int) -> int:

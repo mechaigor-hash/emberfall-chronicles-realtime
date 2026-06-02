@@ -10,6 +10,13 @@ from emberfall.models import Direction, Entity, GameState, Position, Stats, Tile
 
 MONSTER_NAMES = ["ash goblin", "bone imp", "mire kobold", "cinder wraith", "rust knight"]
 LOOT = ["Moonlit Key", "Ember Ring", "Tin Crown", "Oaken Charm", "Starfall Shard"]
+WALL_CHARS = "╔╗╚╝║═╬╦╩╠╣"
+HERO_ARCHETYPES = {
+    "wanderer": {"hp": 24, "attack": 6, "defense": 2, "gear": None},
+    "warrior": {"hp": 30, "attack": 6, "defense": 3, "gear": "Iron Longsword"},
+    "ranger": {"hp": 24, "attack": 7, "defense": 2, "gear": "Yew Bow"},
+    "mystic": {"hp": 22, "attack": 6, "defense": 4, "gear": "Rune Staff"},
+}
 LOOT_EFFECTS = {
     "Moonlit Key": "The key hums, revealing safer paths. +1 defense.",
     "Ember Ring": "The ring flares around your blade. +1 attack.",
@@ -27,13 +34,20 @@ ANSI_PALETTE = {
     Tile.SHRINE.value: "\033[32m",
     Tile.EXIT.value: "\033[35m",
 }
+ANSI_PALETTE.update({glyph: "\033[90m" for glyph in WALL_CHARS})
 
 
 class GameError(RuntimeError):
     """Raised when an impossible game action is requested."""
 
 
-def new_game(seed: int | None = None, width: int = 79, height: int = 31) -> GameState:
+def new_game(
+    seed: int | None = None,
+    width: int = 79,
+    height: int = 31,
+    hero_name: str = "Kalidor",
+    archetype: str = "wanderer",
+) -> GameState:
     seed = seed if seed is not None else random.randrange(1, 999_999)
     rng = random.Random(seed)
     width = max(15, width | 1)
@@ -63,12 +77,21 @@ def new_game(seed: int | None = None, width: int = 79, height: int = 31) -> Game
     shrine_count = max(4, (width * height) // 600)
     treasures = [_take_free_floor(rng, floors, occupied) for _ in range(treasure_count)]
     shrines = [_take_free_floor(rng, floors, occupied) for _ in range(shrine_count)]
+    archetype_data = HERO_ARCHETYPES.get(archetype.lower(), HERO_ARCHETYPES["wanderer"])
+    inventory = ["Weathered Blade"]
+    if archetype_data["gear"]:
+        inventory.append(str(archetype_data["gear"]))
     player = Entity(
-        name="Kalidor",
+        name=hero_name.strip()[:24] or "Kalidor",
         glyph=Tile.PLAYER.value,
         position=start,
-        stats=Stats(hp=24, max_hp=24, attack=6, defense=2),
-        inventory=["Weathered Blade"],
+        stats=Stats(
+            hp=int(archetype_data["hp"]),
+            max_hp=int(archetype_data["hp"]),
+            attack=int(archetype_data["attack"]),
+            defense=int(archetype_data["defense"]),
+        ),
+        inventory=inventory,
     )
     return GameState(
         seed=seed,
@@ -145,7 +168,7 @@ def render(state: GameState, reveal_all: bool = True, color: bool = False) -> st
     if color:
         grid = _colorize_grid(grid)
     stats = state.player.stats
-    header = f"Emberfall Depth {state.depth} | HP {stats.hp}/{stats.max_hp} | ATK {stats.attack} DEF {stats.defense} | Gold {state.player.gold} XP {state.player.xp}"
+    header = f"Emberfall Depth {state.depth} | HP {stats.hp}/{stats.max_hp} | ATK {stats.attack} DEF {stats.defense} | Gold {state.player.gold} XP {state.player.xp} | Walls ║═ (# legacy)"
     return header + "\n" + "\n".join("".join(row) for row in grid) + "\n" + "\n".join(state.log[-5:])
 
 
@@ -612,7 +635,7 @@ def _route_goals(state: GameState, goal: str) -> list[Position]:
 
 def _exit_positions(state: GameState) -> list[Position]:
     return [
-        Position(x, y) for y, row in enumerate(state.tiles) for x, ch in enumerate(row) if ch == Tile.EXIT
+        Position(x, y) for y, row in enumerate(state.tiles) for x, ch in enumerate(row) if ch == Tile.EXIT.value
     ]
 
 
@@ -638,20 +661,77 @@ def _route_destination_name(state: GameState, position: Position) -> str:
 
 def _generate_map(rng: random.Random, width: int, height: int) -> list[str]:
     grid = [[Tile.WALL.value for _ in range(width)] for _ in range(height)]
-    x, y = 1, 1
-    grid[y][x] = Tile.FLOOR.value
-    for _ in range(width * height * 5):
-        dx, dy = rng.choice([(2, 0), (-2, 0), (0, 2), (0, -2)])
-        nx, ny = x + dx, y + dy
-        if 1 <= nx < width - 1 and 1 <= ny < height - 1:
-            grid[y + dy // 2][x + dx // 2] = Tile.FLOOR.value
-            grid[ny][nx] = Tile.FLOOR.value
-            x, y = nx, ny
-    return ["".join(row) for row in grid]
+    start = (1, 1)
+    grid[start[1]][start[0]] = Tile.FLOOR.value
+    stack = [start]
+    while stack:
+        x, y = stack[-1]
+        neighbors = []
+        for dx, dy in [(2, 0), (-2, 0), (0, 2), (0, -2)]:
+            nx, ny = x + dx, y + dy
+            if 1 <= nx < width - 1 and 1 <= ny < height - 1 and grid[ny][nx] == Tile.WALL.value:
+                neighbors.append((nx, ny, dx, dy))
+        if not neighbors:
+            stack.pop()
+            continue
+        nx, ny, dx, dy = rng.choice(neighbors)
+        grid[y + dy // 2][x + dx // 2] = Tile.FLOOR.value
+        grid[ny][nx] = Tile.FLOOR.value
+        stack.append((nx, ny))
+
+    # Open a small number of loops so it feels like a labyrinth rather than a single perfect-maze corridor.
+    for _ in range(max(2, (width * height) // 220)):
+        x = rng.randrange(2, width - 2)
+        y = rng.randrange(2, height - 2)
+        if grid[y][x] == Tile.WALL.value:
+            horizontal = grid[y][x - 1] == Tile.FLOOR.value and grid[y][x + 1] == Tile.FLOOR.value
+            vertical = grid[y - 1][x] == Tile.FLOOR.value and grid[y + 1][x] == Tile.FLOOR.value
+            if horizontal or vertical:
+                grid[y][x] = Tile.FLOOR.value
+    return _stylize_walls(grid, width, height)
+
+
+def _stylize_walls(grid: list[list[str]], width: int, height: int) -> list[str]:
+    styled = [[cell for cell in row] for row in grid]
+    for y in range(height):
+        for x in range(width):
+            if grid[y][x] == Tile.WALL.value:
+                styled[y][x] = _wall_glyph(grid, x, y, width, height)
+    return ["".join(row) for row in styled]
+
+
+def _wall_glyph(grid: list[list[str]], x: int, y: int, width: int, height: int) -> str:
+    if y == 0 and x == 0:
+        return "╔"
+    if y == 0 and x == width - 1:
+        return "╗"
+    if y == height - 1 and x == 0:
+        return "╚"
+    if y == height - 1 and x == width - 1:
+        return "╝"
+    north = y > 0 and grid[y - 1][x] == Tile.WALL.value
+    south = y < height - 1 and grid[y + 1][x] == Tile.WALL.value
+    west = x > 0 and grid[y][x - 1] == Tile.WALL.value
+    east = x < width - 1 and grid[y][x + 1] == Tile.WALL.value
+    if north and south and east and west:
+        return "╬"
+    if east and west and south:
+        return "╦"
+    if east and west and north:
+        return "╩"
+    if north and south and east:
+        return "╠"
+    if north and south and west:
+        return "╣"
+    if north or south:
+        return "║"
+    if east or west:
+        return "═"
+    return "╬"
 
 
 def _floor_positions(tiles: list[str], width: int, height: int) -> list[Position]:
-    floors = [Position(x, y) for y in range(height) for x in range(width) if tiles[y][x] == Tile.FLOOR]
+    floors = [Position(x, y) for y in range(height) for x in range(width) if tiles[y][x] == Tile.FLOOR.value]
     if not floors:
         raise GameError("map generation produced no floor")
     return floors
@@ -672,11 +752,20 @@ def _set_tile(tiles: list[str], width: int, position: Position, tile: Tile) -> N
 
 
 def _tile_at(state: GameState, position: Position) -> Tile:
-    return Tile(state.tiles[position.y][position.x])
+    value = state.tiles[position.y][position.x]
+    if value == Tile.EXIT.value:
+        return Tile.EXIT
+    if value in {Tile.FLOOR.value, Tile.PLAYER.value, Tile.TREASURE.value, Tile.SHRINE.value, Tile.MONSTER.value}:
+        return Tile.FLOOR
+    if value == Tile.WALL.value or value in WALL_CHARS:
+        return Tile.WALL
+    return Tile.WALL
 
 
 def _is_wall(state: GameState, position: Position) -> bool:
-    return position.x < 0 or position.y < 0 or position.x >= state.width or position.y >= state.height or _tile_at(state, position) == Tile.WALL
+    if position.x < 0 or position.y < 0 or position.x >= state.width or position.y >= state.height:
+        return True
+    return _tile_at(state, position) == Tile.WALL
 
 
 def _damage(attacker: Entity, defender: Entity) -> int:
