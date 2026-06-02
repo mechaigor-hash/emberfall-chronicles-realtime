@@ -27,6 +27,7 @@ from emberfall.engine import (
     threat_report,
 )
 from emberfall.models import Direction
+from emberfall.realtime import play
 
 BANNER = r"""
   _____           _              __      _ _ 
@@ -112,6 +113,16 @@ def build_parser() -> argparse.ArgumentParser:
     wait.add_argument("save", type=Path, nargs="?", default=Path("saves/emberfall.json"))
     wait.add_argument("--color", action="store_true", help="render the updated map with ANSI colors")
 
+    realtime = sub.add_parser("play", help="play in realtime with arrow keys and terminal colors")
+    realtime.add_argument("save", type=Path, nargs="?", default=Path("saves/emberfall.json"))
+    realtime.add_argument("--seed", type=int, default=None, help="seed used when creating a new save")
+    realtime.add_argument("--new", action="store_true", help="start a fresh realtime run")
+    realtime.add_argument(
+        "--fog",
+        action="store_true",
+        help="render only Kalidor's torchlit surroundings while playing",
+    )
+
     auto = sub.add_parser("simulate", help="run an automated delve")
     auto.add_argument("--seed", type=int, default=1)
     auto.add_argument("--steps", type=int, default=80)
@@ -182,6 +193,9 @@ def main(argv: list[str] | None = None) -> int:
         rest(state)
         save(state, args.save)
         print(render(state, color=args.color))
+        return 0
+    if args.command == "play":
+        play(args.save, seed=args.seed, new=args.new, reveal_all=not args.fog)
         return 0
     if args.command == "simulate":
         state = simulate(seed=args.seed, steps=args.steps)

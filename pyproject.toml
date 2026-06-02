@@ -3,9 +3,9 @@ requires = ["hatchling>=1.25"]
 build-backend = "hatchling.build"
 
 [project]
-name = "emberfall-chronicles"
+name = "emberfall-chronicles-realtime"
 version = "0.1.0"
-description = "A retro fantasy RPG engine and playable terminal adventure in Python."
+description = "A realtime, arrow-key controlled retro fantasy RPG in Python."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
